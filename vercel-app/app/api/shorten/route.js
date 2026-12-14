@@ -33,7 +33,7 @@ export async function POST(request){
  if(typeof body?.url!=="string"||body.url.length>2048)return fail("შეიყვანეთ სწორი ბმული",400);
  let target;try{target=new URL(body.url.trim());}catch{return fail("არასწორი URL",400)}
  const host=target.hostname.toLowerCase();
- if(!["http:","https:"].includes(target.protocol)||target.username||target.password||target.port||!(host==="isurve.ge"||host.endsWith(".isurve.ge")))return fail("ნებადართულია მხოლოდ isurve.ge-ის ბმულები",400);
+ if(!["http:","https:"].includes(target.protocol)||target.username||target.password||target.port||!(host==="isurve.ge"||host.endsWith(".isurve.ge")||target.href==="https://g.page/r/CYFWHWwPTpnHEBM/review"))return fail("ნებადართულია isurve.ge-ისა და ისურვეს Google Review ბმულები",400);
  if(!process.env.BLOB_READ_WRITE_TOKEN)return fail("საცავი ჯერ არ არის დაკავშირებული",503);
  const quota=await consumeQuota(request);
  if(!quota.allowed)return quota.unavailable?fail("სერვისი დროებით მიუწვდომელია",503):fail("ლიმიტი ამოიწურა: მაქსიმუმ 10 ბმული წუთში",429,{"retry-after":String(quota.retryAfter)});

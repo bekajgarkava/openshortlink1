@@ -9,6 +9,6 @@ export async function GET(_request,{params}){
  if(!blob)return new Response("Not found",{status:404});
  const target=await new Response(blob.stream).text();
  let url;try{url=new URL(target);}catch{return new Response("Invalid target",{status:500});}
- const host=url.hostname.toLowerCase();if(!["http:","https:"].includes(url.protocol)||!(host==="isurve.ge"||host.endsWith(".isurve.ge")))return new Response("Invalid target",{status:500});
+ const host=url.hostname.toLowerCase();if(!["http:","https:"].includes(url.protocol)||!(host==="isurve.ge"||host.endsWith(".isurve.ge")||url.href==="https://g.page/r/CYFWHWwPTpnHEBM/review"))return new Response("Invalid target",{status:500});
  return NextResponse.redirect(url,302,{headers:{"cache-control":"public, max-age=60"}});
 }
