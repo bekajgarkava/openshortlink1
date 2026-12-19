@@ -33,18 +33,25 @@ async function json(path){
  return JSON.parse(await new Response(o.stream).text());
 }
 async function history(candidates){
+ const path="sms/onway-review/history-index-v1.json";
+ const saved=await get(path,{access:"private"});
+ const snap=saved?JSON.parse(await new Response(saved.stream).text()):{through:start,keys:[]};
+ const now=Date.now();
+ if(!Number.isFinite(snap.through)||snap.through<start||snap.through>now||!Array.isArray(snap.keys)||snap.keys.some(k=>typeof k!=="string"||!/^[a-f0-9]{64}$/.test(k)))throw Error("history-index");
+ const since=Math.max(start,snap.through-300000);
+ const known=new Set(snap.keys);
  const byCampaign=new Map();
  for(const prefix of ["sms/claims/","sms/results/"]){
   for(const b of await all(prefix)){
    if(!Number.isFinite(Date.parse(b.uploadedAt)))throw Error("history-date");
-   if(Date.parse(b.uploadedAt)<start)continue;
+   if(Date.parse(b.uploadedAt)<since)continue;
    const m=b.pathname.slice(prefix.length).match(/^([a-f0-9-]{36})\/(\d+)\.(?:txt|json)$/i);
    if(!m)throw Error("history-key");
    if(!byCampaign.has(m[1]))byCampaign.set(m[1],new Set());byCampaign.get(m[1]).add(Number(m[2]));
   }
  }
- if(byCampaign.size>120)throw Error("history-time-budget");
- const matched=new Set();let historical=0;
+ if(byCampaign.size>500)throw Error("history-time-budget");
+ const matched=new Set();
  const ids=[...byCampaign];
  for(let k=0;k<ids.length;k+=10)await Promise.all(ids.slice(k,k+10).map(async([id,batches])=>{
   const c=await json("sms/campaigns/"+id+".json");
@@ -53,18 +60,29 @@ async function history(candidates){
    if(ix<0||ix>=c.batches||ix*25>=c.numbers.length)throw Error("history-incomplete");
    for(const n of c.numbers.slice(ix*25,(ix+1)*25)){
     if(typeof n!=="string"||!/^\+9955\d{8}$/.test(n))throw Error("history-number");
-    historical++;const num=n.slice(4);if(candidates.has(num))matched.add(num);
+    known.add(hashPhone(n.slice(4)));
    }
   }
  }));
- return {matched,historical,campaignCount:ids.length};
+ if(!saved||now-snap.through>600000){
+  try{
+   if(saved&&!saved.blob?.etag)throw Error("history-index-missing-etag");
+   await put(path,JSON.stringify({through:now,keys:[...known]}),{
+    access:"private",addRandomSuffix:false,allowOverwrite:!!saved,
+    ...(saved?{ifMatch:saved.blob.etag}:{}),contentType:"application/json"
+   });
+  }catch(e){if(!dup(e)&&e?.name!=="BlobPreconditionFailedError")throw e;}
+ }
+ for(const n of candidates)if(known.has(hashPhone(n)))matched.add(n);
+ return {matched,historical:known.size,campaignCount:ids.length};
 }
 async function blockClaims(numbers){
  const set=new Set();for(let k=0;k<numbers.length;k+=12)await Promise.all(numbers.slice(k,k+12).map(async n=>{
   if(await get(claimPath(n),{access:"private"}))set.add(n);
  }));return set;
 }
-function claimPath(n){return "sms/onway-review/claims/"+createHmac("sha256",process.env.ONWAY_REVIEW_LEDGER_KEY).update(n).digest("hex")+".json";}
+function hashPhone(n){return createHmac("sha256",process.env.ONWAY_REVIEW_LEDGER_KEY).update(n).digest("hex");}
+function claimPath(n){return "sms/onway-review/claims/"+hashPhone(n)+".json";}
 async function send(n){
  if(!windowAllows())return "outside-window";
  const args=new URLSearchParams({username:process.env.SMSREKLAMA_USERNAME,password:process.env.SMSREKLAMA_PASSWORD,brand:process.env.SMSREKLAMA_BRAND||"1",numbers:n,text,unicode:"1"});
