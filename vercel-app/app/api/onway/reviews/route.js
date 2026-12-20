@@ -41,9 +41,10 @@ async function all(prefix){
  return out;
 }
 async function json(path){
- const o=await get(path,{access:"private"});
+ let o;
+ try{o=await get(path,{access:"private"});}catch(e){throw Error("history-campaign-read:"+(e?.name??"unknown"));}
  if(!o||!o.stream)throw Error("history-campaign-unavailable");
- return JSON.parse(await new Response(o.stream).text());
+ try{return JSON.parse(await new Response(o.stream).text());}catch(e){throw Error("history-campaign-json:"+(e?.name??"unknown"));}
 }
 async function history(candidates){
  const path="sms/onway-review/review-history-index-v2.json";
@@ -93,7 +94,7 @@ async function history(candidates){
     access:"private",addRandomSuffix:false,allowOverwrite:!!saved,
     ...(saved?{ifMatch:saved.blob.etag}:{}),contentType:"application/json"
    });
-  }catch(e){if(!dup(e)&&e?.name!=="BlobPreconditionFailedError")throw e;}
+  }catch(e){if(!dup(e)&&e?.name!=="BlobPreconditionFailedError")throw Error("history-index-write:"+(e?.name??"unknown"));}
  }
  if(bootstrap)throw Error("history-backfill");
  for(const n of candidates)if(known.has(hashPhone(n)))matched.add(n);
@@ -156,7 +157,7 @@ export async function POST(request){
   return reply(200,{status:"completed",...summary,...results});
  }catch(error){
   const reason=new Set(["history-incomplete","history-backfill","history-campaign-unavailable","history-text","history-index","history-date","history-key","history-time-budget","history-format","history-number","history-index-missing-etag"]).has(error?.message)
-   ? error.message : "storage-read-or-write-failed";
+   ? error.message : /^history-(?:campaign-read|campaign-json|index-write):[A-Za-z]{1,60}$/.test(error?.message??"") ? error.message : "storage-read-or-write-failed";
   return reply(503,{status:"history-or-ledger-unavailable",...(mode==="audit"?{reason}:{})});
  }
 }
