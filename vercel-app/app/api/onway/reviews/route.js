@@ -27,7 +27,7 @@ function local(now=new Date()){
 function windowAllows(source,reserve=0){
  const t=local();
  return source==="barbarosa"
-  ? t.date>="2026-12-21"&&t.seconds>=39600&&t.seconds+reserve<69000
+  ? t.date>="2026-12-20"&&t.seconds>=39600&&t.seconds+reserve<69000
   : t.seconds>=t.first&&t.seconds+reserve<=75600;
 }
 function auth(request){
@@ -47,8 +47,12 @@ async function json(path){
  try{return JSON.parse(await new Response(o.stream).text());}catch(e){throw Error("history-campaign-json:"+(e?.name??"unknown"));}
 }
 async function history(candidates){
- const path="sms/onway-review/review-history-index-v2.json";
- const saved=await get(path,{access:"private",useCache:false});
+ const prefix="sms/onway-review/review-index-v3/";
+ const snapshots=(await all(prefix)).map(b=>b.pathname);
+ if(snapshots.some(n=>!/^\d{13}-\d{6}\.json$/.test(n.slice(prefix.length))))throw Error("history-index");
+ const latest=snapshots.sort().at(-1);
+ const saved=await get(latest??"sms/onway-review/review-history-index-v2.json",{access:"private",useCache:false});
+ if(latest&&!saved)throw Error("history-index");
  const snap=saved?JSON.parse(await new Response(saved.stream).text()):{through:start,keys:[]};
  const now=Date.now();
  if(!Number.isFinite(snap.through)||snap.through<start||snap.through>now||!Array.isArray(snap.keys)||snap.keys.some(k=>typeof k!=="string"||!/^[a-f0-9]{64}$/.test(k)))throw Error("history-index");
@@ -86,15 +90,13 @@ async function history(candidates){
    }
   }
  }));
- if(bootstrap||now-snap.through>600000){
+ if(bootstrap||now-snap.through>3600000){
+  const next=partial?{through:start,target,after:ids.at(-1)[0],keys:[...known]}:{through:target,keys:[...known]};
+  const seq=partial?(latest?Number(latest.slice(prefix.length+14,prefix.length+20))+1:1):0;
+  const path=prefix+String(next.through).padStart(13,"0")+"-"+String(seq).padStart(6,"0")+".json";
   try{
-   if(saved&&!saved.blob?.etag)throw Error("history-index-missing-etag");
-   const next=partial?{through:start,target,after:ids.at(-1)[0],keys:[...known]}:{through:target,keys:[...known]};
-   await put(path,JSON.stringify(next),{
-    access:"private",addRandomSuffix:false,allowOverwrite:!!saved,
-    ...(saved?{ifMatch:saved.blob.etag}:{}),contentType:"application/json"
-   });
-  }catch(e){if(!dup(e)&&e?.name!=="BlobPreconditionFailedError")throw Error("history-index-write:"+(e?.name??"unknown"));}
+   await put(path,JSON.stringify(next),{access:"private",addRandomSuffix:false,allowOverwrite:false,contentType:"application/json"});
+  }catch(e){if(!dup(e))throw Error("history-index-write:"+(e?.name??"unknown"));}
  }
  if(bootstrap)throw Error("history-backfill");
  for(const n of candidates)if(known.has(hashPhone(n)))matched.add(n);
