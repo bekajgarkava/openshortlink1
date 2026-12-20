@@ -4,9 +4,17 @@ import { NextResponse } from "next/server";
 
 export const runtime = "nodejs";
 export const maxDuration = 60;
-const start = Date.parse("2026-12-18T00:00:00+04:00");
+const start = 0;
+const historyPolicy="all-available-review-only-shared-v2";
 const owner = "551514547";
-const text = "https://g.page/r/CYFWHWwPTpnHEAE/review გთხოვთ, შეაფასოთ ჩვენი მომსახურება. მადლობა წინასწარ!";
+const texts = Object.freeze({
+ onway:"https://g.page/r/CYFWHWwPTpnHEAE/review გთხოვთ, შეაფასოთ ჩვენი მომსახურება. მადლობა წინასწარ!",
+ barbarosa:"https://g.page/r/CYFWHWwPTpnHEAE/review გთხოვთ, შეაფასოთ ოპერატორის მომსახურება. მადლობა წინასწარ!"
+});
+function reviewMessage(value){
+ if(typeof value!=="string")throw Error("history-text");
+ return /(?:^|[^\p{L}])გთხოვთ[^\p{L}\p{N}]+შეაფასოთ(?:$|[^\p{L}])/u.test(value.normalize("NFKC"));
+}
 const reply = (status, body) => NextResponse.json(body, {status, headers:{"cache-control":"no-store"}});
 const dup = e => e?.name==="BlobAlreadyExistsError" || e?.code==="BLOB_ALREADY_EXISTS" || /already exists/i.test(e?.message||"");
 const phone = s => typeof s==="string" && /^5\d{8}$/.test(s) ? s : null;
@@ -16,7 +24,12 @@ function local(now=new Date()){
  const seconds=Number(p.hour)*3600+Number(p.minute)*60+Number(p.second);
  return {date:p.year+"-"+p.month+"-"+p.day,seconds,first:p.weekday==="Sun"?43200:39600};
 }
-function windowAllows(reserve=0){const t=local();return t.seconds>=t.first&&t.seconds+reserve<=75600;}
+function windowAllows(source,reserve=0){
+ const t=local();
+ return source==="barbarosa"
+  ? t.date>="2026-12-21"&&t.seconds>=39600&&t.seconds+reserve<69000
+  : t.seconds>=t.first&&t.seconds+reserve<=75600;
+}
 function auth(request){
  const k=request.headers.get("authorization")?.match(/^Bearer ([0-9a-f]{64})$/)?.[1];
  const h=process.env.ONWAY_REVIEW_TOKEN_SHA256;
@@ -33,7 +46,7 @@ async function json(path){
  return JSON.parse(await new Response(o.stream).text());
 }
 async function history(candidates){
- const path="sms/onway-review/history-index-v1.json";
+ const path="sms/onway-review/review-history-index-v2.json";
  const saved=await get(path,{access:"private"});
  const snap=saved?JSON.parse(await new Response(saved.stream).text()):{through:start,keys:[]};
  const now=Date.now();
@@ -55,6 +68,7 @@ async function history(candidates){
  const ids=[...byCampaign];
  for(let k=0;k<ids.length;k+=10)await Promise.all(ids.slice(k,k+10).map(async([id,batches])=>{
   const c=await json("sms/campaigns/"+id+".json");
+  if(!reviewMessage(c.text))return;
   if(!Array.isArray(c.numbers)||!Number.isSafeInteger(c.batches))throw Error("history-format");
   for(const ix of batches){
    if(ix<0||ix>=c.batches||ix*25>=c.numbers.length)throw Error("history-incomplete");
@@ -83,9 +97,9 @@ async function blockClaims(numbers){
 }
 function hashPhone(n){return createHmac("sha256",process.env.ONWAY_REVIEW_LEDGER_KEY).update(n).digest("hex");}
 function claimPath(n){return "sms/onway-review/claims/"+hashPhone(n)+".json";}
-async function send(n){
- if(!windowAllows())return "outside-window";
- const args=new URLSearchParams({username:process.env.SMSREKLAMA_USERNAME,password:process.env.SMSREKLAMA_PASSWORD,brand:process.env.SMSREKLAMA_BRAND||"1",numbers:n,text,unicode:"1"});
+async function send(n,source){
+ if(!windowAllows(source))return "outside-window";
+ const args=new URLSearchParams({username:process.env.SMSREKLAMA_USERNAME,password:process.env.SMSREKLAMA_PASSWORD,brand:process.env.SMSREKLAMA_BRAND||"1",numbers:n,text:texts[source],unicode:"1"});
  try{
   const r=await fetch("https://api2.smsreklama.ge/sms/send/?"+args,{method:"GET",redirect:"error",cache:"no-store",signal:AbortSignal.timeout(8000)});
   const body=(await r.text()).trim().slice(0,500);
@@ -98,30 +112,33 @@ export async function POST(request){
  if(!process.env.BLOB_READ_WRITE_TOKEN||!process.env.ONWAY_REVIEW_LEDGER_KEY)return reply(503,{status:"not-configured"});
  let body;try{const raw=await request.text();if(raw.length>8192)return reply(413,{status:"body-limit"});body=JSON.parse(raw);}catch{return reply(400,{status:"invalid-request"});}
  const mode=body?.mode;
+ const source=body?.source??"onway";
+ if(!Object.hasOwn(texts,source))return reply(400,{status:"invalid-source"});
+ if(mode==="send"&&body?.requireHistoryPolicy!==historyPolicy)return reply(409,{status:"history-policy-required"});
  if(!["audit","send"].includes(mode)||!Array.isArray(body?.numbers)||body.numbers.length>(mode==="send"?10:250)||body.numbers.some(x=>!phone(x)))return reply(400,{status:"invalid-request"});
  if(mode==="send"&&(!process.env.SMSREKLAMA_USERNAME||!process.env.SMSREKLAMA_PASSWORD))return reply(503,{status:"sender-not-configured"});
- if(mode==="send"&&!windowAllows(20))return reply(403,{status:"outside-window"});
+ if(mode==="send"&&!windowAllows(source,20))return reply(403,{status:"outside-window"});
  const candidates=new Set(body.numbers.filter(n=>n!==owner));
  try{
   const {matched,historical,campaignCount}=await history(candidates);
   const pending=[...candidates].filter(n=>!matched.has(n));
   const previous=await blockClaims(pending);
   const eligible=pending.filter(n=>!previous.has(n));
-  const summary={scopedHistoryRecords:historical,scopedCampaigns:campaignCount,uniqueCandidates:candidates.size,historySkipped:matched.size,previouslyClaimed:previous.size,eligible:eligible.length};
+  const summary={historyPolicy,source,scopedHistoryRecords:historical,scopedCampaigns:campaignCount,uniqueCandidates:candidates.size,historySkipped:matched.size,previouslyClaimed:previous.size,eligible:eligible.length};
   if(mode==="audit")return reply(200,{status:"audit",...summary});
   const results={attempted:0,rejected:0,ownerCopiesAttempted:0,ownerCopiesRejected:0,duplicatesAtClaim:0,notStarted:0};
   for(let i=0;i<eligible.length;i+=3){
-   if(!windowAllows(20)){results.notStarted+=eligible.length-i;break;}
+   if(!windowAllows(source,20)){results.notStarted+=eligible.length-i;break;}
    await Promise.all(eligible.slice(i,i+3).map(async n=>{
-    if(!windowAllows(20)){results.notStarted++;return;}
+    if(!windowAllows(source,20)){results.notStarted++;return;}
     const t=local();
-    try{await put(claimPath(n),JSON.stringify({at:new Date().toISOString(),date:t.date}),{access:"private",addRandomSuffix:false,allowOverwrite:false,contentType:"application/json"});}
+    try{await put(claimPath(n),JSON.stringify({at:new Date().toISOString(),date:t.date,source}),{access:"private",addRandomSuffix:false,allowOverwrite:false,contentType:"application/json"});}
     catch(e){if(dup(e)){results.duplicatesAtClaim++;return;}results.notStarted++;return;}
-    const outcome=await send(n);
+    const outcome=await send(n,source);
     if(outcome==="outside-window"){results.notStarted++;return;}
     results[outcome]++;
-    if(outcome!=="rejected"&&(t.date==="2026-12-20"||t.date==="2026-12-21")){
-     const copy=await send(owner);
+    if(source==="onway"&&outcome!=="rejected"&&(t.date==="2026-12-20"||t.date==="2026-12-21")){
+     const copy=await send(owner,source);
      if(copy==="attempted")results.ownerCopiesAttempted++;
      if(copy==="rejected")results.ownerCopiesRejected++;
     }
