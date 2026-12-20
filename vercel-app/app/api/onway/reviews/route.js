@@ -42,7 +42,7 @@ async function all(prefix){
 }
 async function json(path){
  const o=await get(path,{access:"private"});
- if(!o||!o.stream)throw Error("history-incomplete");
+ if(!o||!o.stream)throw Error("history-campaign-unavailable");
  return JSON.parse(await new Response(o.stream).text());
 }
 async function history(candidates){
@@ -145,5 +145,9 @@ export async function POST(request){
    }));
   }
   return reply(200,{status:"completed",...summary,...results});
- }catch{return reply(503,{status:"history-or-ledger-unavailable"});}
+ }catch(error){
+  const reason=new Set(["history-incomplete","history-campaign-unavailable","history-text","history-index","history-date","history-key","history-time-budget","history-format","history-number","history-index-missing-etag"]).has(error?.message)
+   ? error.message : "storage-read-or-write-failed";
+  return reply(503,{status:"history-or-ledger-unavailable",...(mode==="audit"?{reason}:{})});
+ }
 }
