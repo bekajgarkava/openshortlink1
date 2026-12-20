@@ -47,25 +47,32 @@ async function json(path){
 }
 async function history(candidates){
  const path="sms/onway-review/review-history-index-v2.json";
- const saved=await get(path,{access:"private"});
+ const saved=await get(path,{access:"private",useCache:false});
  const snap=saved?JSON.parse(await new Response(saved.stream).text()):{through:start,keys:[]};
  const now=Date.now();
  if(!Number.isFinite(snap.through)||snap.through<start||snap.through>now||!Array.isArray(snap.keys)||snap.keys.some(k=>typeof k!=="string"||!/^[a-f0-9]{64}$/.test(k)))throw Error("history-index");
+ const bootstrap=snap.through===start;
+ const target=bootstrap?(snap.target??now):now;
+ const after=bootstrap?(snap.after??""):"";
+ if(!Number.isFinite(target)||target>now||target<start||typeof after!=="string"||(after&&!/^[a-f0-9-]{36}$/i.test(after)))throw Error("history-index");
  const since=Math.max(start,snap.through-300000);
  const known=new Set(snap.keys);
  const byCampaign=new Map();
  for(const prefix of ["sms/claims/","sms/results/"]){
   for(const b of await all(prefix)){
    if(!Number.isFinite(Date.parse(b.uploadedAt)))throw Error("history-date");
-   if(Date.parse(b.uploadedAt)<since)continue;
+   if(Date.parse(b.uploadedAt)<since||Date.parse(b.uploadedAt)>target)continue;
    const m=b.pathname.slice(prefix.length).match(/^([a-f0-9-]{36})\/(\d+)\.(?:txt|json)$/i);
    if(!m)throw Error("history-key");
+   if(bootstrap&&m[1]<=after)continue;
    if(!byCampaign.has(m[1]))byCampaign.set(m[1],new Set());byCampaign.get(m[1]).add(Number(m[2]));
   }
  }
- if(byCampaign.size>500)throw Error("history-time-budget");
+ if(!bootstrap&&byCampaign.size>500)throw Error("history-time-budget");
  const matched=new Set();
- const ids=[...byCampaign];
+ const ordered=[...byCampaign].sort(([a],[b])=>a<b?-1:a>b?1:0);
+ const partial=bootstrap&&ordered.length>140;
+ const ids=partial?ordered.slice(0,140):ordered;
  for(let k=0;k<ids.length;k+=10)await Promise.all(ids.slice(k,k+10).map(async([id,batches])=>{
   const c=await json("sms/campaigns/"+id+".json");
   if(!reviewMessage(c.text))return;
@@ -78,15 +85,17 @@ async function history(candidates){
    }
   }
  }));
- if(!saved||now-snap.through>600000){
+ if(bootstrap||now-snap.through>600000){
   try{
    if(saved&&!saved.blob?.etag)throw Error("history-index-missing-etag");
-   await put(path,JSON.stringify({through:now,keys:[...known]}),{
+   const next=partial?{through:start,target,after:ids.at(-1)[0],keys:[...known]}:{through:target,keys:[...known]};
+   await put(path,JSON.stringify(next),{
     access:"private",addRandomSuffix:false,allowOverwrite:!!saved,
     ...(saved?{ifMatch:saved.blob.etag}:{}),contentType:"application/json"
    });
   }catch(e){if(!dup(e)&&e?.name!=="BlobPreconditionFailedError")throw e;}
  }
+ if(bootstrap)throw Error("history-backfill");
  for(const n of candidates)if(known.has(hashPhone(n)))matched.add(n);
  return {matched,historical:known.size,campaignCount:ids.length};
 }
@@ -146,7 +155,7 @@ export async function POST(request){
   }
   return reply(200,{status:"completed",...summary,...results});
  }catch(error){
-  const reason=new Set(["history-incomplete","history-campaign-unavailable","history-text","history-index","history-date","history-key","history-time-budget","history-format","history-number","history-index-missing-etag"]).has(error?.message)
+  const reason=new Set(["history-incomplete","history-backfill","history-campaign-unavailable","history-text","history-index","history-date","history-key","history-time-budget","history-format","history-number","history-index-missing-etag"]).has(error?.message)
    ? error.message : "storage-read-or-write-failed";
   return reply(503,{status:"history-or-ledger-unavailable",...(mode==="audit"?{reason}:{})});
  }
