@@ -149,11 +149,6 @@ export async function POST(request){
     const outcome=await send(n,source);
     if(outcome==="outside-window"){results.notStarted++;return;}
     results[outcome]++;
-    if(source==="onway"&&outcome!=="rejected"&&(t.date==="2026-12-20"||t.date==="2026-12-21")){
-     const copy=await send(owner,source);
-     if(copy==="attempted")results.ownerCopiesAttempted++;
-     if(copy==="rejected")results.ownerCopiesRejected++;
-    }
    }));
   }
   return reply(200,{status:"completed",...summary,...results});
